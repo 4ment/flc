@@ -122,61 +122,86 @@ public class FlexibleLocalClockModel extends Base {
         return clock.getRateForBranch(node);
     }
 
-    // Set up nodeClockMap for every MRCA node of each cladeRateModel
-    // Other nodes are set up in preorderTraverse
-    private Set<String> postorderTraverse(Node node) {
-        Set<String> descendants = new HashSet<String>();
+    // For each taxon set of each cladeRateModel: its model, its index within the model, its size, and which
+    // tips (by node number) belong to it. Built once: a tip keeps its node number and name when the tree changes.
+    private CladeRateModel[] setModel;
+    private int[] setIndex, setSize;
+    private boolean[][] tipInSet;
 
-        if (node.isLeaf()) {
-            descendants.add(node.getID());
-
-            // Check if a cladeRateModel is assigned to this leaf only
-            // includeStem is not checked since it is assumed to be true (otherwise the
-            // cladeRateModel is useless)
-            for (CladeRateModel rateModel : cladeRateModels) {
-                int i = 0;
-                for (; i < rateModel.getTaxonSetCount(); i++) {
-                    if (rateModel.getTaxonSet(i).getTaxaNames().equals(descendants)) {
-                        nodeClockMap.put(node.getNr(), rateModel);
-                        break;
-                    }
-                }
-                if (i != rateModel.getTaxonSetCount()) {
-                    break;
-                }
-            }
-        } else {
-
-            for (int i = 0; i < node.getChildCount(); i++) {
-                Set<String> childSet = postorderTraverse(node.getChild(i));
-                descendants.addAll(childSet);
-            }
-
-            if (!node.isRoot()) {
-                for (CladeRateModel rateModel : cladeRateModels) {
-                    int i = 0;
-                    for (; i < rateModel.getTaxonSetCount(); i++) {
-                        if (rateModel.getTaxonSet(i).getTaxaNames().equals(descendants)) {
-                            // Here starts a new clock
-                            if (rateModel.includeStem(i)) {
-                                nodeClockMap.put(node.getNr(), rateModel);
-                            }
-                            // node will inherit its clock AND its children get the same new clock
-                            else {
-                                for (int j = 0; j < node.getChildCount(); j++) {
-                                    nodeClockMap.put(node.getChild(j).getNr(), rateModel);
-                                }
-                            }
-                            break;
-                        }
-                    }
-                    if (i != rateModel.getTaxonSetCount()) {
-                        break;
-                    }
+    private void indexTaxonSets() {
+        int count = 0;
+        for (CladeRateModel rateModel : cladeRateModels) {
+            count += rateModel.getTaxonSetCount();
+        }
+        setModel = new CladeRateModel[count];
+        setIndex = new int[count];
+        setSize = new int[count];
+        tipInSet = new boolean[count][tree.getLeafNodeCount()];
+        int k = 0;
+        for (CladeRateModel rateModel : cladeRateModels) {
+            for (int i = 0; i < rateModel.getTaxonSetCount(); i++, k++) {
+                Set<String> names = rateModel.getTaxonSet(i).getTaxaNames();
+                setModel[k] = rateModel;
+                setIndex[k] = i;
+                setSize[k] = names.size();
+                for (int tip = 0; tip < tree.getLeafNodeCount(); tip++) {
+                    tipInSet[k][tip] = names.contains(tree.getNode(tip).getID());
                 }
             }
         }
-        return descendants;
+    }
+
+    // Set up nodeClockMap for every MRCA node of each cladeRateModel
+    // Other nodes are set up in preorderTraverse
+    //
+    // A node is the MRCA of a taxon set when the tips below it are exactly the set: as many tips below it as
+    // the set has taxa, all of them in the set. Counting replaces building and comparing sets of names at
+    // every node, which was the main cost of a step of the chain. The first matching set in the order of the
+    // cladeRateModels wins, as before.
+    private void postorderTraverse(Node node) {
+        if (setModel == null) {
+            indexTaxonSets();
+        }
+        countBelow(node, new int[setModel.length]);
+    }
+
+    private int countBelow(Node node, int[] members) {
+        int tips;
+        if (node.isLeaf()) {
+            tips = 1;
+            for (int k = 0; k < setModel.length; k++) {
+                members[k] = tipInSet[k][node.getNr()] ? 1 : 0;
+            }
+        } else {
+            tips = 0;
+            java.util.Arrays.fill(members, 0);
+            int[] below = new int[setModel.length];
+            for (int i = 0; i < node.getChildCount(); i++) {
+                tips += countBelow(node.getChild(i), below);
+                for (int k = 0; k < setModel.length; k++) {
+                    members[k] += below[k];
+                }
+            }
+        }
+        if (node.isLeaf() || !node.isRoot()) {
+            for (int k = 0; k < setModel.length; k++) {
+                if (members[k] == tips && setSize[k] == tips) {
+                    // Here starts a new clock. For a single tip includeStem is not checked since it is
+                    // assumed to be true (otherwise the cladeRateModel is useless)
+                    if (node.isLeaf() || setModel[k].includeStem(setIndex[k])) {
+                        nodeClockMap.put(node.getNr(), setModel[k]);
+                    }
+                    // node will inherit its clock AND its children get the same new clock
+                    else {
+                        for (int j = 0; j < node.getChildCount(); j++) {
+                            nodeClockMap.put(node.getChild(j).getNr(), setModel[k]);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        return tips;
     }
 
     // Set up nodeClockMap for other nodes by inheriting the parent rate model
